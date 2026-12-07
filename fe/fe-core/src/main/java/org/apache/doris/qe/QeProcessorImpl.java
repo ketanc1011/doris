@@ -17,6 +17,7 @@
 
 package org.apache.doris.qe;
 
+import org.apache.doris.arrowflight.FlightSqlQueryCancellation;
 import org.apache.doris.catalog.Env;
 import org.apache.doris.common.Config;
 import org.apache.doris.common.Status;
@@ -317,6 +318,7 @@ public final class QeProcessorImpl implements QeProcessor {
             // Currently, the execution of query is splited from the exec status process.
             // So, it is very likely that when exec status arrived on FE asynchronously, coordinator
             // has been removed from coordinatorMap.
+            cancelReleasedFlightQuery(params);
             return hasExternalCommitData
                     ? rejectedExternalFileReport(result, "Coordinator no longer owns this external-file report")
                     : result;
@@ -342,6 +344,31 @@ public final class QeProcessorImpl implements QeProcessor {
             result.setExternalFileCommitDataAccepted(true);
         }
         return result;
+    }
+
+    // An Arrow Flight query's coordinator is closed right after dispatch, while its fragments keep running
+    // on the BEs and the client pulls the results from them later. A failure a BE reports after that finds no
+    // coordinator, and would be dropped, leaving the query's other result BEs to finish normally and hand
+    // their share of the result to the client with no error. FlightSqlQueryCancellation still holds the
+    // query's BEs, so cancel the query on all of them with the reported failure. A query without a route
+    // (not a Flight query, or already cancelled) is not affected.
+    private static void cancelReleasedFlightQuery(TReportExecStatusParams params) {
+        if (!params.isSetQueryId() || !params.isSetStatus()) {
+            return;
+        }
+        // Only a failure is propagated. A BE does not discard unread Flight results for a reached limit,
+        // and a cancelled status means something has cancelled the query already.
+        TStatusCode code = params.getStatus().getStatusCode();
+        if (code == TStatusCode.OK || code == TStatusCode.LIMIT_REACH || code == TStatusCode.CANCELLED) {
+            return;
+        }
+        try {
+            FlightSqlQueryCancellation.INSTANCE.cancelFailedQuery(params.getQueryId(),
+                    new Status(params.getStatus()));
+        } catch (Throwable t) {
+            LOG.warn("Failed to cancel Flight query {} after a BE reported its failure",
+                    DebugUtil.printId(params.getQueryId()), t);
+        }
     }
 
     private static boolean hasExternalCommitData(TReportExecStatusParams params) {

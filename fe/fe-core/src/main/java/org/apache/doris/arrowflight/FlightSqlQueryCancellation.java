@@ -32,8 +32,10 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
@@ -50,6 +52,10 @@ import java.util.stream.Collectors;
  * out of the bounds: {@link #MAX_ROUTED_RESULTS} result ids and {@link #MAX_ROUTED_BACKENDS} BE addresses. Those go
  * oldest first, as the oldest routes are the likeliest to belong to streams that have ended; a query whose route
  * was pushed out ends at its timeout, as every Flight query did before routes existed.
+ *
+ * <p>A route also serves a query that fails on one BE after dispatch ({@link #cancelFailedQuery}): the FE has
+ * released the coordinator by then, so the failure report would be dropped, and the route is what still reaches
+ * the query's other BEs.
  */
 public final class FlightSqlQueryCancellation {
     private static final Logger LOG = LogManager.getLogger(FlightSqlQueryCancellation.class);
@@ -65,6 +71,9 @@ public final class FlightSqlQueryCancellation {
     private final int backendCapacity;
     // In registration order, so the eldest entry belongs to the oldest route. Guarded by this.
     private final LinkedHashMap<TUniqueId, Route> results = new LinkedHashMap<>();
+    // The route of each query that some result id still maps to, by query id. An instance-id result id is not
+    // the query id, so a failure report, which carries the query id, finds its route here. Guarded by this.
+    private final Map<TUniqueId, Route> queries = new HashMap<>();
     // The addresses of the routes that some result id still maps to. Guarded by this.
     private long routedBackends;
 
@@ -134,6 +143,7 @@ public final class FlightSqlQueryCancellation {
             }
             route.routedIds = route.resultIds.size();
             routedBackends += route.backends.size();
+            queries.put(route.queryId, route);
             // Whole routes leave from the eldest end: the expired ones there, then as many as the bounds require.
             long now = nanoClock.getAsLong();
             while (!results.isEmpty()) {
@@ -190,12 +200,43 @@ public final class FlightSqlQueryCancellation {
         return status;
     }
 
+    /**
+     * A BE reported that a query failed, after the FE had released its coordinator: cancel the query with
+     * that failure on every BE of its route, so each result endpoint returns the query's own error instead
+     * of finishing normally. The route is taken first, so a later report of the same query, and the early
+     * close of a stream the cancellation ends, find nothing and do not start another round. The BEs'
+     * answers are not awaited: the report is handled on a thrift thread of the failing BE's call.
+     *
+     * @return whether the query had a live route
+     */
+    public boolean cancelFailedQuery(TUniqueId queryId, Status failure) {
+        Route route;
+        synchronized (this) {
+            route = queries.get(queryId);
+            if (route == null) {
+                return false;
+            }
+            remove(route);
+            if (route.isExpired(nanoClock.getAsLong())) {
+                return false;
+            }
+        }
+        LOG.info("Cancel Flight query {} on all its BEs after a BE reported its failure: {}",
+                route.queryId, failure);
+        sendCancellation(route, failure);
+        return true;
+    }
+
     synchronized int routedResults() {
         return results.size();
     }
 
     synchronized long routedBackends() {
         return routedBackends;
+    }
+
+    synchronized int routedQueries() {
+        return queries.size();
     }
 
     // Sends the cancellation of the route's query to each of its BEs and returns the answers to come; a BE it
@@ -247,6 +288,7 @@ public final class FlightSqlQueryCancellation {
     private void unrouteOne(Route route) {
         if (--route.routedIds == 0) {
             routedBackends -= route.backends.size();
+            queries.remove(route.queryId, route);
         }
     }
 
