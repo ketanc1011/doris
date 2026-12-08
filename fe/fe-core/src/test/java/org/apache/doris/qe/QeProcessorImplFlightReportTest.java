@@ -20,6 +20,7 @@ package org.apache.doris.qe;
 import org.apache.doris.arrowflight.FlightSqlQueryCancellation;
 import org.apache.doris.common.Status;
 import org.apache.doris.proto.InternalService.PCancelPlanFragmentResult;
+import org.apache.doris.proto.Types;
 import org.apache.doris.rpc.BackendServiceProxy;
 import org.apache.doris.thrift.TNetworkAddress;
 import org.apache.doris.thrift.TQueryOptions;
@@ -29,6 +30,7 @@ import org.apache.doris.thrift.TStatus;
 import org.apache.doris.thrift.TStatusCode;
 import org.apache.doris.thrift.TUniqueId;
 
+import com.google.common.util.concurrent.Futures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,7 +41,6 @@ import org.mockito.Mockito;
 
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.concurrent.CompletableFuture;
 
 /** A failure a BE reports for an Arrow Flight query whose coordinator the FE released cancels its route. */
 class QeProcessorImplFlightReportTest {
@@ -55,7 +56,8 @@ class QeProcessorImplFlightReportTest {
     void setUp() throws Exception {
         proxy = Mockito.mock(BackendServiceProxy.class);
         Mockito.when(proxy.cancelPipelineXPlanFragmentAsync(Mockito.any(), Mockito.any(), Mockito.any()))
-                .thenReturn(CompletableFuture.completedFuture(PCancelPlanFragmentResult.getDefaultInstance()));
+                .thenReturn(Futures.immediateFuture(PCancelPlanFragmentResult.newBuilder()
+                        .setStatus(Types.PStatus.newBuilder().setStatusCode(0)).build()));
         singleton = Mockito.mockStatic(BackendServiceProxy.class);
         singleton.when(BackendServiceProxy::getInstance).thenReturn(proxy);
     }

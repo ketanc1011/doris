@@ -19,11 +19,13 @@ package org.apache.doris.arrowflight;
 
 import org.apache.doris.common.Status;
 import org.apache.doris.proto.InternalService.PCancelPlanFragmentResult;
+import org.apache.doris.proto.Types;
 import org.apache.doris.rpc.BackendServiceProxy;
 import org.apache.doris.thrift.TNetworkAddress;
 import org.apache.doris.thrift.TStatusCode;
 import org.apache.doris.thrift.TUniqueId;
 
+import com.google.common.util.concurrent.Futures;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,7 +35,6 @@ import org.mockito.Mockito;
 
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -49,7 +50,8 @@ class FlightSqlQueryCancellationFailedQueryTest {
     void setUp() throws Exception {
         proxy = Mockito.mock(BackendServiceProxy.class);
         Mockito.when(proxy.cancelPipelineXPlanFragmentAsync(Mockito.any(), Mockito.any(), Mockito.any()))
-                .thenReturn(CompletableFuture.completedFuture(PCancelPlanFragmentResult.getDefaultInstance()));
+                .thenReturn(Futures.immediateFuture(PCancelPlanFragmentResult.newBuilder()
+                        .setStatus(Types.PStatus.newBuilder().setStatusCode(0)).build()));
     }
 
     private FlightSqlQueryCancellation registry(int resultCapacity) {
